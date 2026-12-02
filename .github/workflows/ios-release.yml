@@ -147,24 +147,56 @@ jobs:
       DEPLOYMENT_PRIVATE_KEY: ${{ secrets.DEPLOYMENT_PRIVATE_KEY }}
 
   #############################################################################
+  #         Select Xcode
+  #############################################################################
+
+  # From April 2027, App Store Connect requires the iOS 27 SDK, i.e. Xcode 27 (xcode-27 runner image).
+  # Apps built with it must use the UIScene life cycle, which the app code adopted with Capacitor 8,
+  # or they do not launch on iOS 27. App code without it is still built with Xcode 26 (macos-26 image).
+  # Will need manually updating in future to match Apple's requirements. See https://github.com/actions/runner-images
+  select_xcode:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      xcode-version: ${{ steps.select.outputs.xcode-version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: "IDEMSInternational/open-app-builder.git"
+          ref: ${{inputs.APP_CODE_BRANCH}}
+          sparse-checkout: ios/App/App/Info.plist
+          sparse-checkout-cone-mode: false
+      - name: Select runner and Xcode version
+        id: select
+        env:
+          APP_CODE_BRANCH: ${{ inputs.APP_CODE_BRANCH }}
+        run: |
+          if grep -q UIApplicationSceneManifest ios/App/App/Info.plist; then
+            echo "runner=xcode-27" >> "$GITHUB_OUTPUT"
+            echo "xcode-version=27" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Built with Xcode 26::App code $APP_CODE_BRANCH has no UIScene life cycle (added with Capacitor 8), so it is built with Xcode 26. From April 2027 the App Store only accepts apps built with Xcode 27: set APP_CODE_BRANCH to an app version with Capacitor 8."
+            echo "runner=macos-26" >> "$GITHUB_OUTPUT"
+            echo "xcode-version=26" >> "$GITHUB_OUTPUT"
+          fi
+
+  #############################################################################
   #         Build IOS
   #############################################################################
 
   build_ios:
     name: Build iOS and Release to ${{ inputs.target }}
-    # As of April 2026, App Store Connect requires iOS 26.x SDK, i.e. Xcode 26.x, which is default for macos-26 runner image
-    # Capacitor 8 also requires Xcode 26.0+ (https://capacitorjs.com/docs/updating/8-0)
-    # Will need manually updating in future to match Apple's requirements. See https://github.com/actions/runner-images
-    runs-on: macos-26
-    needs: build_web
+    # Capacitor 8 requires Xcode 26.0+ (https://capacitorjs.com/docs/updating/8-0)
+    runs-on: ${{ needs.select_xcode.outputs.runner }}
+    needs: [build_web, select_xcode]
     steps:
       # Select Xcode explicitly rather than relying on the runner image default, so that an
-      # image update cannot silently move the toolchain. "26" resolves to the newest 26.x
-      # installed on the image, so patch-level rotations do not break the build.
+      # image update cannot silently move the toolchain. A major version (e.g. "27") resolves to
+      # the newest release of it installed on the image, so patch-level rotations do not break the build.
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: "26"
+          xcode-version: ${{ needs.select_xcode.outputs.xcode-version }}
       - name: Log Xcode version
         run: xcodebuild -version
 
@@ -246,8 +278,8 @@ jobs:
           npx cap sync ios
 
       # Setup ruby. Use bundler-cache to auto-install Gemfile in working directory
-      # 3.4 is preinstalled on the macos-26 image, so this resolves from cache. Ruby 3.0 is EOL
-      # and is not shipped for macos-26 arm64.
+      # 3.4 is preinstalled on the macos-26 and xcode-27 images, so this resolves from cache.
+      # Ruby 3.0 is EOL and is not shipped for macos-26 arm64.
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
